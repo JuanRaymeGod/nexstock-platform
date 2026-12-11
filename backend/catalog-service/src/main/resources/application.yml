@@ -1,0 +1,32 @@
+spring:
+  application:
+    name: catalog-service
+  config:
+    import: optional:file:../../.env[.properties]
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/nexstock_catalog}
+    username: ${POSTGRES_USER:nexstock}
+    password: ${POSTGRES_PASSWORD:NextStock_2026}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: true
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+server:
+  port: 8082
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never

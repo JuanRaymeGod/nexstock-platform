@@ -1,0 +1,1548 @@
+﻿=== pom.xml ===
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>3.5.7</version>
+        <relativePath/>
+    </parent>
+    <groupId>com.nexstock</groupId>
+    <artifactId>inventory-service</artifactId>
+    <version>0.0.1-SNAPSHOT</version>
+    <name>inventory-service</name>
+    <description>NexStock warehouse and inventory management service</description>
+    <properties>
+        <java.version>21</java.version>
+    </properties>
+    <dependencies>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-jpa</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>
+
+=== .env.example ===
+POSTGRES_USER=nexstock
+POSTGRES_PASSWORD=replace_with_your_local_password
+SERVER_PORT=8083
+CATALOG_VALIDATION_ENABLED=false
+
+=== src\main\java\com\nexstock\inventory\InventoryServiceApplication.java ===
+package com.nexstock.inventory;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+@SpringBootApplication
+public class InventoryServiceApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(InventoryServiceApplication.class, args);
+    }
+}
+
+=== src\main\java\com\nexstock\inventory\config\CatalogClientConfig.java ===
+package com.nexstock.inventory.config;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@ConfigurationProperties(prefix = "nexstock.catalog")
+public class CatalogClientConfig {
+    private boolean validationEnabled;
+    private String baseUrl = "http://localhost:8082";
+    private String productPath = "/api/v1/products/{productId}";
+
+    public boolean isValidationEnabled() { return validationEnabled; }
+    public void setValidationEnabled(boolean validationEnabled) { this.validationEnabled = validationEnabled; }
+    public String getBaseUrl() { return baseUrl; }
+    public void setBaseUrl(String baseUrl) { this.baseUrl = baseUrl; }
+    public String getProductPath() { return productPath; }
+    public void setProductPath(String productPath) { this.productPath = productPath; }
+}
+
+=== src\main\java\com\nexstock\inventory\config\HttpClientConfiguration.java ===
+package com.nexstock.inventory.config;
+
+import java.time.Duration;
+
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.web.client.RestClient;
+
+@Configuration
+@EnableConfigurationProperties(CatalogClientConfig.class)
+public class HttpClientConfiguration {
+
+    @Bean
+    RestClient catalogRestClient() {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(Duration.ofSeconds(2));
+        factory.setReadTimeout(Duration.ofSeconds(3));
+        return RestClient.builder()
+            .requestFactory(factory)
+            .build();
+    }
+}
+
+=== src\main\java\com\nexstock\inventory\controller\InventoryController.java ===
+package com.nexstock.inventory.controller;
+
+import com.nexstock.inventory.dto.*;
+import com.nexstock.inventory.service.InventoryService;
+import jakarta.validation.Valid;
+import org.springframework.http.*;
+import org.springframework.web.bind.annotation.*;
+import java.util.*;
+
+@RestController
+@RequestMapping("/api/v1/inventory")
+public class InventoryController {
+    private final InventoryService service;
+    public InventoryController(InventoryService service) { this.service = service; }
+
+    @PostMapping("/entries")
+    public ResponseEntity<StockResponse> entry(@Valid @RequestBody MovementRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.registerEntry(request));
+    }
+
+    @PostMapping("/exits")
+    public StockResponse exit(@Valid @RequestBody MovementRequest request) {
+        return service.registerExit(request);
+    }
+
+    @PostMapping("/transfers")
+    public ResponseEntity<Void> transfer(@Valid @RequestBody TransferRequest request) {
+        service.transfer(request);
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/stock")
+    public StockResponse getStock(@RequestParam UUID warehouseId, @RequestParam UUID productId) {
+        return service.getStock(warehouseId, productId);
+    }
+
+    @GetMapping("/warehouses/{warehouseId}/stock")
+    public List<StockResponse> getByWarehouse(@PathVariable UUID warehouseId) {
+        return service.getByWarehouse(warehouseId);
+    }
+
+    @GetMapping("/products/{productId}/stock")
+    public List<StockResponse> getByProduct(@PathVariable UUID productId) {
+        return service.getByProduct(productId);
+    }
+
+    @GetMapping("/movements")
+    public List<MovementResponse> movements(@RequestParam(required = false) UUID warehouseId,
+                                            @RequestParam(required = false) UUID productId) {
+        return service.getMovements(warehouseId, productId);
+    }
+}
+
+=== src\main\java\com\nexstock\inventory\controller\WarehouseController.java ===
+package com.nexstock.inventory.controller;
+
+import com.nexstock.inventory.dto.*;
+import com.nexstock.inventory.service.WarehouseService;
+import jakarta.validation.Valid;
+import org.springframework.http.*;
+import org.springframework.web.bind.annotation.*;
+import java.util.*;
+
+@RestController
+@RequestMapping("/api/v1/warehouses")
+public class WarehouseController {
+    private final WarehouseService service;
+    public WarehouseController(WarehouseService service) { this.service = service; }
+
+    @PostMapping
+    public ResponseEntity<WarehouseResponse> create(@Valid @RequestBody WarehouseRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.create(request));
+    }
+
+    @GetMapping
+    public List<WarehouseResponse> findAll() { return service.findAll(); }
+
+    @GetMapping("/{id}")
+    public WarehouseResponse findById(@PathVariable UUID id) { return service.findById(id); }
+
+    @PutMapping("/{id}")
+    public WarehouseResponse update(@PathVariable UUID id, @Valid @RequestBody WarehouseRequest request) {
+        return service.update(id, request);
+    }
+
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> deactivate(@PathVariable UUID id) {
+        service.deactivate(id);
+        return ResponseEntity.noContent().build();
+    }
+}
+
+=== src\main\java\com\nexstock\inventory\dto\MovementRequest.java ===
+package com.nexstock.inventory.dto;
+
+import java.util.UUID;
+
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
+
+public record MovementRequest(
+    @NotNull UUID warehouseId,
+    @NotNull UUID productId,
+    @NotNull @Positive Integer quantity,
+    @Size(max = 500) String description
+) {}
+
+=== src\main\java\com\nexstock\inventory\dto\MovementResponse.java ===
+package com.nexstock.inventory.dto;
+
+import com.nexstock.inventory.entity.InventoryMovement;
+import com.nexstock.inventory.entity.MovementType;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+public record MovementResponse(UUID id, UUID warehouseId, String warehouseName,
+                               UUID productId, MovementType movementType, int quantity,
+                               String description, UUID transferReference, LocalDateTime createdAt) {
+    public static MovementResponse from(InventoryMovement m) {
+        return new MovementResponse(m.getId(), m.getWarehouse().getId(), m.getWarehouse().getName(),
+            m.getProductId(), m.getMovementType(), m.getQuantity(), m.getDescription(),
+            m.getTransferReference(), m.getCreatedAt());
+    }
+}
+
+=== src\main\java\com\nexstock\inventory\dto\StockResponse.java ===
+package com.nexstock.inventory.dto;
+
+import com.nexstock.inventory.entity.Stock;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+public record StockResponse(UUID id, UUID warehouseId, String warehouseName,
+                            UUID productId, int quantity, LocalDateTime updatedAt) {
+    public static StockResponse from(Stock s) {
+        return new StockResponse(s.getId(), s.getWarehouse().getId(), s.getWarehouse().getName(),
+                                 s.getProductId(), s.getQuantity(), s.getUpdatedAt());
+    }
+}
+
+=== src\main\java\com\nexstock\inventory\dto\TransferRequest.java ===
+package com.nexstock.inventory.dto;
+
+import java.util.UUID;
+
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
+
+public record TransferRequest(
+    @NotNull UUID sourceWarehouseId,
+    @NotNull UUID destinationWarehouseId,
+    @NotNull UUID productId,
+    @NotNull @Positive Integer quantity,
+    @Size(max = 500) String description
+) {}
+
+=== src\main\java\com\nexstock\inventory\dto\WarehouseRequest.java ===
+package com.nexstock.inventory.dto;
+
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+
+public record WarehouseRequest(
+    @NotBlank @Size(max = 100) String name,
+    @Size(max = 255) String address
+) {}
+
+=== src\main\java\com\nexstock\inventory\dto\WarehouseResponse.java ===
+package com.nexstock.inventory.dto;
+
+import com.nexstock.inventory.entity.Warehouse;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+public record WarehouseResponse(UUID id, String name, String address, boolean active,
+                                LocalDateTime createdAt, LocalDateTime updatedAt) {
+    public static WarehouseResponse from(Warehouse w) {
+        return new WarehouseResponse(w.getId(), w.getName(), w.getAddress(), w.isActive(),
+                                     w.getCreatedAt(), w.getUpdatedAt());
+    }
+}
+
+=== src\main\java\com\nexstock\inventory\entity\InventoryMovement.java ===
+package com.nexstock.inventory.entity;
+
+import jakarta.persistence.*;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+@Entity
+@Table(name = "inventory_movements", indexes = {
+    @Index(name = "idx_movement_warehouse_created", columnList = "warehouse_id, created_at"),
+    @Index(name = "idx_movement_product_created", columnList = "product_id, created_at")
+})
+public class InventoryMovement {
+    @Id
+    private UUID id;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "warehouse_id", nullable = false)
+    private Warehouse warehouse;
+
+    @Column(name = "product_id", nullable = false)
+    private UUID productId;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "movement_type", nullable = false, length = 20)
+    private MovementType movementType;
+
+    @Column(nullable = false)
+    private int quantity;
+
+    @Column(length = 500)
+    private String description;
+
+    @Column(name = "transfer_reference")
+    private UUID transferReference;
+
+    @Column(name = "created_at", nullable = false, updatable = false)
+    private LocalDateTime createdAt;
+
+    protected InventoryMovement() {}
+
+    public InventoryMovement(Warehouse warehouse, UUID productId, MovementType movementType,
+                             int quantity, String description, UUID transferReference) {
+        this.id = UUID.randomUUID();
+        this.warehouse = warehouse;
+        this.productId = productId;
+        this.movementType = movementType;
+        this.quantity = quantity;
+        this.description = description;
+        this.transferReference = transferReference;
+        this.createdAt = LocalDateTime.now();
+    }
+
+    public UUID getId() { return id; }
+    public Warehouse getWarehouse() { return warehouse; }
+    public UUID getProductId() { return productId; }
+    public MovementType getMovementType() { return movementType; }
+    public int getQuantity() { return quantity; }
+    public String getDescription() { return description; }
+    public UUID getTransferReference() { return transferReference; }
+    public LocalDateTime getCreatedAt() { return createdAt; }
+}
+
+=== src\main\java\com\nexstock\inventory\entity\MovementType.java ===
+package com.nexstock.inventory.entity;
+
+public enum MovementType {
+    ENTRY,
+    EXIT,
+    TRANSFER_IN,
+    TRANSFER_OUT
+}
+
+=== src\main\java\com\nexstock\inventory\entity\Stock.java ===
+package com.nexstock.inventory.entity;
+
+import jakarta.persistence.*;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+@Entity
+@Table(name = "stocks",
+       uniqueConstraints = @UniqueConstraint(name = "uk_stock_warehouse_product",
+                                             columnNames = {"warehouse_id", "product_id"}))
+public class Stock {
+    @Id
+    private UUID id;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "warehouse_id", nullable = false)
+    private Warehouse warehouse;
+
+    @Column(name = "product_id", nullable = false)
+    private UUID productId;
+
+    @Column(nullable = false)
+    private int quantity;
+
+    @Version
+    @Column(nullable = false)
+    private long version;
+
+    @Column(name = "updated_at", nullable = false)
+    private LocalDateTime updatedAt;
+
+    protected Stock() {}
+
+    public Stock(Warehouse warehouse, UUID productId) {
+        this.id = UUID.randomUUID();
+        this.warehouse = warehouse;
+        this.productId = productId;
+        this.quantity = 0;
+        this.updatedAt = LocalDateTime.now();
+    }
+
+    public void add(int amount) {
+        this.quantity = Math.addExact(this.quantity, amount);
+        this.updatedAt = LocalDateTime.now();
+    }
+
+    public void subtract(int amount) {
+        if (amount > quantity) {
+            throw new IllegalArgumentException("Insufficient stock in the selected warehouse.");
+        }
+        this.quantity -= amount;
+        this.updatedAt = LocalDateTime.now();
+    }
+
+    public UUID getId() { return id; }
+    public Warehouse getWarehouse() { return warehouse; }
+    public UUID getProductId() { return productId; }
+    public int getQuantity() { return quantity; }
+    public long getVersion() { return version; }
+    public LocalDateTime getUpdatedAt() { return updatedAt; }
+}
+
+=== src\main\java\com\nexstock\inventory\entity\Warehouse.java ===
+package com.nexstock.inventory.entity;
+
+import jakarta.persistence.*;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+@Entity
+@Table(name = "warehouses")
+public class Warehouse {
+    @Id
+    private UUID id;
+
+    @Column(nullable = false, unique = true, length = 100)
+    private String name;
+
+    @Column(length = 255)
+    private String address;
+
+    @Column(nullable = false)
+    private boolean active;
+
+    @Column(name = "created_at", nullable = false, updatable = false)
+    private LocalDateTime createdAt;
+
+    @Column(name = "updated_at", nullable = false)
+    private LocalDateTime updatedAt;
+
+    protected Warehouse() {}
+
+    public Warehouse(String name, String address) {
+        this.id = UUID.randomUUID();
+        this.name = name;
+        this.address = address;
+        this.active = true;
+        this.createdAt = LocalDateTime.now();
+        this.updatedAt = this.createdAt;
+    }
+
+    public void update(String name, String address) {
+        this.name = name;
+        this.address = address;
+        this.updatedAt = LocalDateTime.now();
+    }
+
+    public void deactivate() {
+        this.active = false;
+        this.updatedAt = LocalDateTime.now();
+    }
+
+    public UUID getId() { return id; }
+    public String getName() { return name; }
+    public String getAddress() { return address; }
+    public boolean isActive() { return active; }
+    public LocalDateTime getCreatedAt() { return createdAt; }
+    public LocalDateTime getUpdatedAt() { return updatedAt; }
+}
+
+=== src\main\java\com\nexstock\inventory\exception\ApiExceptionHandler.java ===
+package com.nexstock.inventory.exception;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Objects;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+
+@RestControllerAdvice
+public class ApiExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
+
+    public record ErrorDetail(String field, String message) {}
+
+    public record ErrorBody(
+            LocalDateTime timestamp,
+            int status,
+            String error,
+            String message,
+            List<ErrorDetail> errors
+            ) {}
+
+    @ExceptionHandler(ResourceNotFoundException.class)
+    public ResponseEntity<ErrorBody> notFound(ResourceNotFoundException ex) {
+        return response(HttpStatus.NOT_FOUND, ex.getMessage(), List.of());
+    }
+
+    @ExceptionHandler({
+        BusinessRuleException.class,
+        IllegalArgumentException.class,
+        HttpMessageNotReadableException.class,
+        MethodArgumentTypeMismatchException.class,
+        MissingServletRequestParameterException.class
+    })
+    public ResponseEntity<ErrorBody> badRequest(Exception ex) {
+        String message = (ex instanceof BusinessRuleException || ex instanceof IllegalArgumentException)
+                ? ex.getMessage()
+                : "Invalid request format or parameter.";
+        return response(HttpStatus.BAD_REQUEST, message, List.of());
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<ErrorBody> validation(MethodArgumentNotValidException ex) {
+        List<ErrorDetail> errors = ex.getBindingResult().getFieldErrors().stream()
+                .map(e -> new ErrorDetail(
+                        e.getField(),
+                        Objects.requireNonNullElse(e.getDefaultMessage(), "Invalid value")
+                ))
+                .toList();
+        String message = errors.isEmpty()
+                ? "Invalid request."
+                : errors.get(0).field() + ": " + errors.get(0).message();
+        return response(HttpStatus.BAD_REQUEST, message, errors);
+    }
+
+    @ExceptionHandler({DataIntegrityViolationException.class, ObjectOptimisticLockingFailureException.class})
+    public ResponseEntity<ErrorBody> conflict(Exception ex) {
+        return response(HttpStatus.CONFLICT, "The operation conflicts with existing or concurrent data.", List.of());
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<ErrorBody> unexpected(Exception ex) {
+        log.error("Unhandled exception in inventory-service", ex);
+        return response(HttpStatus.INTERNAL_SERVER_ERROR, "An unexpected server error occurred.", List.of());
+    }
+
+    private ResponseEntity<ErrorBody> response(HttpStatus status,
+            String message,
+            List<ErrorDetail> errors) {
+        ErrorBody body = new ErrorBody(
+                LocalDateTime.now(),
+                status.value(),
+                status.getReasonPhrase(),
+                message,
+                errors
+        );
+        return ResponseEntity.status(status).body(body);
+    }
+}
+
+=== src\main\java\com\nexstock\inventory\exception\BusinessRuleException.java ===
+package com.nexstock.inventory.exception;
+
+public class BusinessRuleException extends RuntimeException {
+    public BusinessRuleException(String message) { super(message); }
+}
+
+=== src\main\java\com\nexstock\inventory\exception\ResourceNotFoundException.java ===
+package com.nexstock.inventory.exception;
+
+public class ResourceNotFoundException extends RuntimeException {
+    public ResourceNotFoundException(String message) { super(message); }
+}
+
+=== src\main\java\com\nexstock\inventory\repository\MovementRepository.java ===
+package com.nexstock.inventory.repository;
+
+import java.util.List;
+import java.util.UUID;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import com.nexstock.inventory.entity.InventoryMovement;
+
+public interface MovementRepository extends JpaRepository<InventoryMovement, UUID> {
+    List<InventoryMovement> findTop100ByWarehouseIdAndProductIdOrderByCreatedAtDesc(UUID warehouseId, UUID productId);
+    List<InventoryMovement> findTop100ByWarehouseIdOrderByCreatedAtDesc(UUID warehouseId);
+    List<InventoryMovement> findTop100ByProductIdOrderByCreatedAtDesc(UUID productId);
+    List<InventoryMovement> findTop100ByOrderByCreatedAtDesc();
+}
+
+=== src\main\java\com\nexstock\inventory\repository\StockRepository.java ===
+package com.nexstock.inventory.repository;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import com.nexstock.inventory.entity.Stock;
+
+import jakarta.persistence.LockModeType;
+
+public interface StockRepository extends JpaRepository<Stock, UUID> {
+    Optional<Stock> findByWarehouseIdAndProductId(UUID warehouseId, UUID productId);
+    List<Stock> findByWarehouseId(UUID warehouseId);
+    List<Stock> findByProductId(UUID productId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from Stock s where s.warehouse.id = :warehouseId and s.productId = :productId")
+    Optional<Stock> findForUpdate(@Param("warehouseId") UUID warehouseId,
+                                  @Param("productId") UUID productId);
+
+    @Modifying
+    @Query(value = """
+        INSERT INTO stocks (id, warehouse_id, product_id, quantity, version, updated_at)
+        VALUES (:id, :warehouseId, :productId, 0, 0, CURRENT_TIMESTAMP)
+        ON CONFLICT (warehouse_id, product_id) DO NOTHING
+        """, nativeQuery = true)
+    void initIfAbsent(@Param("id") UUID id,
+                      @Param("warehouseId") UUID warehouseId,
+                      @Param("productId") UUID productId);
+}
+
+=== src\main\java\com\nexstock\inventory\repository\WarehouseRepository.java ===
+package com.nexstock.inventory.repository;
+
+import com.nexstock.inventory.entity.Warehouse;
+import org.springframework.data.jpa.repository.JpaRepository;
+import java.util.UUID;
+
+public interface WarehouseRepository extends JpaRepository<Warehouse, UUID> {
+    boolean existsByNameIgnoreCase(String name);
+}
+
+=== src\main\java\com\nexstock\inventory\service\ConfiguredProductCatalogValidator.java ===
+package com.nexstock.inventory.service;
+
+import java.util.UUID;
+
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClient;
+
+import com.nexstock.inventory.config.CatalogClientConfig;
+import com.nexstock.inventory.exception.BusinessRuleException;
+import com.nexstock.inventory.exception.ResourceNotFoundException;
+
+@Component
+public class ConfiguredProductCatalogValidator implements ProductCatalogValidator {
+
+    private final RestClient restClient;
+    private final CatalogClientConfig config;
+
+    private record CatalogProductStatus(UUID id, boolean active) {}
+
+    public ConfiguredProductCatalogValidator(RestClient catalogRestClient, CatalogClientConfig config) {
+        this.restClient = catalogRestClient;
+        this.config = config;
+    }
+
+    @Override
+    public void validateProductExists(UUID productId) {
+        if (!config.isValidationEnabled()) {
+            return;
+        }
+        try {
+            CatalogProductStatus product = restClient.get()
+                .uri(config.getBaseUrl() + config.getProductPath(), productId)
+                .retrieve()
+                .body(CatalogProductStatus.class);
+            if (product == null || !product.active()) {
+                throw new BusinessRuleException("Product is inactive in Catalog Service: " + productId);
+            }
+        } catch (HttpClientErrorException.NotFound ex) {
+            throw new ResourceNotFoundException("Product not found in Catalog Service: " + productId);
+        } catch (ResourceAccessException ex) {
+            throw new BusinessRuleException("Catalog Service is currently unavailable to validate product: " + productId);
+        }
+    }
+}
+
+=== src\main\java\com\nexstock\inventory\service\InventoryService.java ===
+package com.nexstock.inventory.service;
+
+import java.util.List;
+import java.util.UUID;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.nexstock.inventory.dto.MovementRequest;
+import com.nexstock.inventory.dto.MovementResponse;
+import com.nexstock.inventory.dto.StockResponse;
+import com.nexstock.inventory.dto.TransferRequest;
+import com.nexstock.inventory.entity.InventoryMovement;
+import com.nexstock.inventory.entity.MovementType;
+import com.nexstock.inventory.entity.Stock;
+import com.nexstock.inventory.entity.Warehouse;
+import com.nexstock.inventory.exception.BusinessRuleException;
+import com.nexstock.inventory.exception.ResourceNotFoundException;
+import com.nexstock.inventory.repository.MovementRepository;
+import com.nexstock.inventory.repository.StockRepository;
+
+@Service
+@Transactional
+public class InventoryService {
+
+    private final StockRepository stocks;
+    private final MovementRepository movements;
+    private final WarehouseService warehouseService;
+    private final ProductCatalogValidator productValidator;
+
+    public InventoryService(StockRepository stocks,
+                            MovementRepository movements,
+                            WarehouseService warehouseService,
+                            ProductCatalogValidator productValidator) {
+        this.stocks = stocks;
+        this.movements = movements;
+        this.warehouseService = warehouseService;
+        this.productValidator = productValidator;
+    }
+
+    public StockResponse registerEntry(MovementRequest request) {
+        int quantity = validateQuantity(request.quantity());
+        Warehouse warehouse = warehouseService.getActiveWarehouse(request.warehouseId());
+        productValidator.validateProductExists(request.productId());
+
+        Stock stock = getOrCreateStock(warehouse, request.productId());
+        stock.add(quantity);
+        stocks.save(stock);
+
+        movements.save(new InventoryMovement(
+            warehouse,
+            request.productId(),
+            MovementType.ENTRY,
+            quantity,
+            request.description(),
+            null
+        ));
+        return StockResponse.from(stock);
+    }
+
+    public StockResponse registerExit(MovementRequest request) {
+        int quantity = validateQuantity(request.quantity());
+        Warehouse warehouse = warehouseService.getActiveWarehouse(request.warehouseId());
+        productValidator.validateProductExists(request.productId());
+
+        Stock stock = stocks.findForUpdate(warehouse.getId(), request.productId())
+            .orElseThrow(() -> new BusinessRuleException("There is no stock record for this product in the warehouse."));
+        try {
+            stock.subtract(quantity);
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessRuleException(ex.getMessage());
+        }
+        stocks.save(stock);
+
+        movements.save(new InventoryMovement(
+            warehouse,
+            request.productId(),
+            MovementType.EXIT,
+            quantity,
+            request.description(),
+            null
+        ));
+        return StockResponse.from(stock);
+    }
+
+    public void transfer(TransferRequest request) {
+        int quantity = validateQuantity(request.quantity());
+        if (request.sourceWarehouseId().equals(request.destinationWarehouseId())) {
+            throw new BusinessRuleException("Source and destination warehouses must be different.");
+        }
+        Warehouse source = warehouseService.getActiveWarehouse(request.sourceWarehouseId());
+        Warehouse destination = warehouseService.getActiveWarehouse(request.destinationWarehouseId());
+        productValidator.validateProductExists(request.productId());
+
+        // Lock in deterministic UUID order to prevent cross-warehouse deadlocks.
+        UUID firstId = source.getId().compareTo(destination.getId()) < 0 ? source.getId() : destination.getId();
+        UUID secondId = firstId.equals(source.getId()) ? destination.getId() : source.getId();
+        Stock first = lockOrCreate(firstId, request.productId());
+        Stock second = lockOrCreate(secondId, request.productId());
+        Stock sourceStock = source.getId().equals(first.getWarehouse().getId()) ? first : second;
+        Stock destinationStock = destination.getId().equals(first.getWarehouse().getId()) ? first : second;
+
+        try {
+            sourceStock.subtract(quantity);
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessRuleException(ex.getMessage());
+        }
+        destinationStock.add(quantity);
+        stocks.saveAll(List.of(sourceStock, destinationStock));
+
+        UUID transferId = UUID.randomUUID();
+        movements.save(new InventoryMovement(
+            source,
+            request.productId(),
+            MovementType.TRANSFER_OUT,
+            quantity,
+            request.description(),
+            transferId
+        ));
+        movements.save(new InventoryMovement(
+            destination,
+            request.productId(),
+            MovementType.TRANSFER_IN,
+            quantity,
+            request.description(),
+            transferId
+        ));
+    }
+
+    @Transactional(readOnly = true)
+    public StockResponse getStock(UUID warehouseId, UUID productId) {
+        warehouseService.getWarehouse(warehouseId);
+        Stock stock = stocks.findByWarehouseIdAndProductId(warehouseId, productId)
+            .orElseThrow(() -> new ResourceNotFoundException("Stock record not found."));
+        return StockResponse.from(stock);
+    }
+
+    @Transactional(readOnly = true)
+    public List<StockResponse> getByWarehouse(UUID warehouseId) {
+        warehouseService.getWarehouse(warehouseId);
+        return stocks.findByWarehouseId(warehouseId).stream().map(StockResponse::from).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<StockResponse> getByProduct(UUID productId) {
+        return stocks.findByProductId(productId).stream().map(StockResponse::from).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<MovementResponse> getMovements(UUID warehouseId, UUID productId) {
+        if (warehouseId != null && productId != null) {
+            return movements.findTop100ByWarehouseIdAndProductIdOrderByCreatedAtDesc(warehouseId, productId)
+                .stream().map(MovementResponse::from).toList();
+        }
+        if (warehouseId != null) {
+            return movements.findTop100ByWarehouseIdOrderByCreatedAtDesc(warehouseId)
+                .stream().map(MovementResponse::from).toList();
+        }
+        if (productId != null) {
+            return movements.findTop100ByProductIdOrderByCreatedAtDesc(productId)
+                .stream().map(MovementResponse::from).toList();
+        }
+        return movements.findTop100ByOrderByCreatedAtDesc()
+            .stream().map(MovementResponse::from).toList();
+    }
+
+    private Stock getOrCreateStock(Warehouse warehouse, UUID productId) {
+        stocks.initIfAbsent(UUID.randomUUID(), warehouse.getId(), productId);
+        return stocks.findForUpdate(warehouse.getId(), productId)
+            .orElseThrow(() -> new IllegalStateException("Unable to lock stock record after initialization."));
+    }
+
+    private Stock lockOrCreate(UUID warehouseId, UUID productId) {
+        warehouseService.getActiveWarehouse(warehouseId);
+        stocks.initIfAbsent(UUID.randomUUID(), warehouseId, productId);
+        return stocks.findForUpdate(warehouseId, productId)
+            .orElseThrow(() -> new IllegalStateException("Unable to lock stock record after initialization."));
+    }
+
+    private int validateQuantity(Integer quantity) {
+        if (quantity == null || quantity <= 0) {
+            throw new BusinessRuleException("Quantity must be greater than zero.");
+        }
+        return quantity;
+    }
+}
+
+=== src\main\java\com\nexstock\inventory\service\ProductCatalogValidator.java ===
+package com.nexstock.inventory.service;
+
+import java.util.UUID;
+
+public interface ProductCatalogValidator {
+    void validateProductExists(UUID productId);
+}
+
+=== src\main\java\com\nexstock\inventory\service\WarehouseService.java ===
+package com.nexstock.inventory.service;
+
+import java.util.List;
+import java.util.UUID;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.nexstock.inventory.dto.WarehouseRequest;
+import com.nexstock.inventory.dto.WarehouseResponse;
+import com.nexstock.inventory.entity.Warehouse;
+import com.nexstock.inventory.exception.BusinessRuleException;
+import com.nexstock.inventory.exception.ResourceNotFoundException;
+import com.nexstock.inventory.repository.StockRepository;
+import com.nexstock.inventory.repository.WarehouseRepository;
+
+@Service
+@Transactional
+public class WarehouseService {
+
+    private final WarehouseRepository warehouses;
+    private final StockRepository stocks;
+
+    public WarehouseService(WarehouseRepository warehouses, StockRepository stocks) {
+        this.warehouses = warehouses;
+        this.stocks = stocks;
+    }
+
+    public WarehouseResponse create(WarehouseRequest request) {
+        String normalizedName = request.name().trim();
+        if (warehouses.existsByNameIgnoreCase(normalizedName)) {
+            throw new BusinessRuleException("A warehouse with that name already exists.");
+        }
+        return WarehouseResponse.from(warehouses.save(new Warehouse(normalizedName, request.address())));
+    }
+
+    @Transactional(readOnly = true)
+    public List<WarehouseResponse> findAll() {
+        return warehouses.findAll().stream().map(WarehouseResponse::from).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public WarehouseResponse findById(UUID id) {
+        return WarehouseResponse.from(getWarehouse(id));
+    }
+
+    public WarehouseResponse update(UUID id, WarehouseRequest request) {
+        Warehouse warehouse = getActiveWarehouse(id);
+        String normalizedName = request.name().trim();
+        if (!warehouse.getName().equalsIgnoreCase(normalizedName)
+            && warehouses.existsByNameIgnoreCase(normalizedName)) {
+            throw new BusinessRuleException("A warehouse with that name already exists.");
+        }
+        warehouse.update(normalizedName, request.address());
+        return WarehouseResponse.from(warehouses.save(warehouse));
+    }
+
+    public void deactivate(UUID id) {
+        Warehouse warehouse = getActiveWarehouse(id);
+        boolean hasStock = stocks.findByWarehouseId(id).stream().anyMatch(s -> s.getQuantity() > 0);
+        if (hasStock) {
+            throw new BusinessRuleException("Move or remove all stock before deactivating this warehouse.");
+        }
+        warehouse.deactivate();
+        warehouses.save(warehouse);
+    }
+
+    @Transactional(readOnly = true)
+    public Warehouse getWarehouse(UUID id) {
+        return warehouses.findById(id)
+            .orElseThrow(() -> new ResourceNotFoundException("Warehouse not found: " + id));
+    }
+
+    @Transactional(readOnly = true)
+    public Warehouse getActiveWarehouse(UUID id) {
+        Warehouse warehouse = getWarehouse(id);
+        if (!warehouse.isActive()) {
+            throw new BusinessRuleException("The warehouse is inactive.");
+        }
+        return warehouse;
+    }
+}
+
+=== src\main\resources\application.yml ===
+spring:
+  application:
+    name: inventory-service
+  datasource:
+    url: ${INVENTORY_DB_URL:jdbc:postgresql://localhost:5432/nexstock_inventory}
+    username: ${POSTGRES_USER:nexstock}
+    password: ${POSTGRES_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: true
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+server:
+  port: ${SERVER_PORT:8083}
+  error:
+    include-message: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+nexstock:
+  catalog:
+    # Keep disabled until the Catalog Service product-detail endpoint is confirmed.
+    validation-enabled: ${CATALOG_VALIDATION_ENABLED:false}
+    base-url: ${CATALOG_SERVICE_URL:http://localhost:8082}
+    product-path: ${CATALOG_PRODUCT_PATH:/api/v1/products/{productId}}
+
+=== src\main\resources\db\migration\V1__create_inventory_schema.sql ===
+CREATE TABLE warehouses (
+    id UUID PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    address VARCHAR(255),
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP NOT NULL,
+    updated_at TIMESTAMP NOT NULL,
+    CONSTRAINT uk_warehouses_name UNIQUE (name)
+);
+
+CREATE TABLE stocks (
+    id UUID PRIMARY KEY,
+    warehouse_id UUID NOT NULL,
+    product_id UUID NOT NULL,
+    quantity INTEGER NOT NULL DEFAULT 0,
+    version BIGINT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMP NOT NULL,
+    CONSTRAINT fk_stocks_warehouse FOREIGN KEY (warehouse_id) REFERENCES warehouses(id),
+    CONSTRAINT uk_stock_warehouse_product UNIQUE (warehouse_id, product_id),
+    CONSTRAINT ck_stocks_quantity_nonnegative CHECK (quantity >= 0)
+);
+
+CREATE INDEX idx_stocks_product ON stocks(product_id);
+
+CREATE TABLE inventory_movements (
+    id UUID PRIMARY KEY,
+    warehouse_id UUID NOT NULL,
+    product_id UUID NOT NULL,
+    movement_type VARCHAR(20) NOT NULL,
+    quantity INTEGER NOT NULL,
+    description VARCHAR(500),
+    transfer_reference UUID,
+    created_at TIMESTAMP NOT NULL,
+    CONSTRAINT fk_movements_warehouse FOREIGN KEY (warehouse_id) REFERENCES warehouses(id),
+    CONSTRAINT ck_movements_quantity_positive CHECK (quantity > 0),
+    CONSTRAINT ck_movements_type CHECK (movement_type IN ('ENTRY', 'EXIT', 'TRANSFER_IN', 'TRANSFER_OUT'))
+);
+
+CREATE INDEX idx_movement_warehouse_created ON inventory_movements(warehouse_id, created_at DESC);
+CREATE INDEX idx_movement_product_created ON inventory_movements(product_id, created_at DESC);
+CREATE INDEX idx_movement_transfer_reference ON inventory_movements(transfer_reference);
+
+=== src\main\resources\db\migration\V2__add_warehouse_lower_name_index.sql ===
+CREATE UNIQUE INDEX IF NOT EXISTS uk_warehouses_name_lower ON warehouses (LOWER(name));
+
+=== src\test\java\com\nexstock\inventory\InventoryServiceApplicationTests.java ===
+package com.nexstock.inventory;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.SpringBootTest;
+
+@SpringBootTest
+class InventoryServiceApplicationTests {
+    @Test
+    void contextLoads() {
+    }
+}
+
+=== src\test\java\com\nexstock\inventory\controller\InventoryControllerTest.java ===
+package com.nexstock.inventory.controller;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.nexstock.inventory.dto.MovementRequest;
+import com.nexstock.inventory.dto.StockResponse;
+import com.nexstock.inventory.dto.TransferRequest;
+import com.nexstock.inventory.exception.ApiExceptionHandler;
+import com.nexstock.inventory.exception.BusinessRuleException;
+import com.nexstock.inventory.exception.ResourceNotFoundException;
+import com.nexstock.inventory.service.InventoryService;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@WebMvcTest(InventoryController.class)
+@Import(ApiExceptionHandler.class)
+class InventoryControllerTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @MockitoBean
+    private InventoryService inventoryService;
+
+    @Test
+    void entry_returns201CreatedWhenRequestIsValid() throws Exception {
+        UUID warehouseId = UUID.randomUUID();
+        UUID productId = UUID.randomUUID();
+        StockResponse response = new StockResponse(
+            UUID.randomUUID(), warehouseId, "AlmacÃ©n Principal", productId, 20, LocalDateTime.now()
+        );
+        when(inventoryService.registerEntry(any(MovementRequest.class))).thenReturn(response);
+
+        MovementRequest request = new MovementRequest(warehouseId, productId, 20, "Entrada inicial");
+
+        mockMvc.perform(post("/api/v1/inventory/entries")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(request)))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.quantity").value(20))
+            .andExpect(jsonPath("$.warehouseName").value("AlmacÃ©n Principal"));
+    }
+
+    @Test
+    void entry_returns400BadRequestWhenQuantityIsNullOrNegative() throws Exception {
+        String invalidJson = """
+            {
+              "warehouseId": "%s",
+              "productId": "%s",
+              "quantity": null,
+              "description": "Cantidad nula"
+            }
+            """.formatted(UUID.randomUUID(), UUID.randomUUID());
+
+        mockMvc.perform(post("/api/v1/inventory/entries")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(invalidJson))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.status").value(400))
+            .andExpect(jsonPath("$.errors[0].field").value("quantity"));
+    }
+
+    @Test
+    void exit_returns400WhenStockIsInsufficient() throws Exception {
+        when(inventoryService.registerExit(any(MovementRequest.class)))
+            .thenThrow(new BusinessRuleException("Insufficient stock in the selected warehouse."));
+
+        MovementRequest request = new MovementRequest(UUID.randomUUID(), UUID.randomUUID(), 50, "Salida");
+
+        mockMvc.perform(post("/api/v1/inventory/exits")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(request)))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.message").value("Insufficient stock in the selected warehouse."));
+    }
+
+    @Test
+    void transfer_returns204NoContentWhenValid() throws Exception {
+        doNothing().when(inventoryService).transfer(any(TransferRequest.class));
+
+        TransferRequest request = new TransferRequest(
+            UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), 7, "Transferencia"
+        );
+
+        mockMvc.perform(post("/api/v1/inventory/transfers")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(request)))
+            .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void getStock_returns400WhenUuidFormatIsInvalid() throws Exception {
+        mockMvc.perform(get("/api/v1/inventory/stock")
+                .param("warehouseId", "no-es-un-uuid")
+                .param("productId", UUID.randomUUID().toString()))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.status").value(400))
+            .andExpect(jsonPath("$.message").value("Invalid request format or parameter."));
+    }
+
+    @Test
+    void getStock_returns404WhenStockDoesNotExist() throws Exception {
+        UUID warehouseId = UUID.randomUUID();
+        UUID productId = UUID.randomUUID();
+        when(inventoryService.getStock(warehouseId, productId))
+            .thenThrow(new ResourceNotFoundException("Stock record not found."));
+
+        mockMvc.perform(get("/api/v1/inventory/stock")
+                .param("warehouseId", warehouseId.toString())
+                .param("productId", productId.toString()))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.message").value("Stock record not found."));
+    }
+}
+
+=== src\test\java\com\nexstock\inventory\service\InventoryServiceTest.java ===
+package com.nexstock.inventory.service;
+
+import com.nexstock.inventory.dto.MovementRequest;
+import com.nexstock.inventory.dto.MovementResponse;
+import com.nexstock.inventory.dto.StockResponse;
+import com.nexstock.inventory.dto.TransferRequest;
+import com.nexstock.inventory.entity.InventoryMovement;
+import com.nexstock.inventory.entity.MovementType;
+import com.nexstock.inventory.entity.Stock;
+import com.nexstock.inventory.entity.Warehouse;
+import com.nexstock.inventory.exception.BusinessRuleException;
+import com.nexstock.inventory.exception.ResourceNotFoundException;
+import com.nexstock.inventory.repository.MovementRepository;
+import com.nexstock.inventory.repository.StockRepository;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class InventoryServiceTest {
+
+    @Mock
+    private StockRepository stocks;
+
+    @Mock
+    private MovementRepository movements;
+
+    @Mock
+    private WarehouseService warehouseService;
+
+    @Mock
+    private ProductCatalogValidator productValidator;
+
+    @InjectMocks
+    private InventoryService inventoryService;
+
+    private Warehouse mainWarehouse;
+    private Warehouse secondaryWarehouse;
+    private UUID productId;
+
+    @BeforeEach
+    void setUp() {
+        mainWarehouse = new Warehouse("AlmacÃ©n Principal", "Ica Centro");
+        secondaryWarehouse = new Warehouse("AlmacÃ©n Secundario", "Ica Sur");
+        productId = UUID.randomUUID();
+    }
+
+    @Test
+    void registerEntry_initializesStockAndSavesEntryMovement() {
+        Stock initialStock = new Stock(mainWarehouse, productId);
+        when(warehouseService.getActiveWarehouse(mainWarehouse.getId())).thenReturn(mainWarehouse);
+        when(stocks.findForUpdate(mainWarehouse.getId(), productId)).thenReturn(Optional.of(initialStock));
+        when(stocks.save(any(Stock.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        StockResponse response = inventoryService.registerEntry(
+            new MovementRequest(mainWarehouse.getId(), productId, 20, "Compra inicial")
+        );
+
+        assertThat(response.quantity()).isEqualTo(20);
+        assertThat(response.warehouseId()).isEqualTo(mainWarehouse.getId());
+        assertThat(response.productId()).isEqualTo(productId);
+
+        verify(stocks).initIfAbsent(any(UUID.class), eq(mainWarehouse.getId()), eq(productId));
+        ArgumentCaptor<InventoryMovement> movementCaptor = ArgumentCaptor.forClass(InventoryMovement.class);
+        verify(movements).save(movementCaptor.capture());
+        assertThat(movementCaptor.getValue().getMovementType()).isEqualTo(MovementType.ENTRY);
+        assertThat(movementCaptor.getValue().getQuantity()).isEqualTo(20);
+        assertThat(movementCaptor.getValue().getTransferReference()).isNull();
+    }
+
+    @Test
+    void registerExit_subtractsStockAndSavesExitMovement() {
+        Stock existingStock = new Stock(mainWarehouse, productId);
+        existingStock.add(20);
+        when(warehouseService.getActiveWarehouse(mainWarehouse.getId())).thenReturn(mainWarehouse);
+        when(stocks.findForUpdate(mainWarehouse.getId(), productId)).thenReturn(Optional.of(existingStock));
+        when(stocks.save(any(Stock.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        StockResponse response = inventoryService.registerExit(
+            new MovementRequest(mainWarehouse.getId(), productId, 5, "Venta")
+        );
+
+        assertThat(response.quantity()).isEqualTo(15);
+        ArgumentCaptor<InventoryMovement> movementCaptor = ArgumentCaptor.forClass(InventoryMovement.class);
+        verify(movements).save(movementCaptor.capture());
+        assertThat(movementCaptor.getValue().getMovementType()).isEqualTo(MovementType.EXIT);
+        assertThat(movementCaptor.getValue().getQuantity()).isEqualTo(5);
+    }
+
+    @Test
+    void registerExit_throwsBusinessRuleExceptionWhenInsufficientStock() {
+        Stock existingStock = new Stock(mainWarehouse, productId);
+        existingStock.add(15);
+        when(warehouseService.getActiveWarehouse(mainWarehouse.getId())).thenReturn(mainWarehouse);
+        when(stocks.findForUpdate(mainWarehouse.getId(), productId)).thenReturn(Optional.of(existingStock));
+
+        MovementRequest request = new MovementRequest(mainWarehouse.getId(), productId, 20, "Salida excesiva");
+
+        assertThatThrownBy(() -> inventoryService.registerExit(request))
+            .isInstanceOf(BusinessRuleException.class)
+            .hasMessage("Insufficient stock in the selected warehouse.");
+
+        assertThat(existingStock.getQuantity()).isEqualTo(15);
+        verify(stocks, never()).save(any());
+        verify(movements, never()).save(any());
+    }
+
+    @Test
+    void transfer_movesStockAtomicallyAndSharesTransferReference() {
+        Stock sourceStock = new Stock(mainWarehouse, productId);
+        sourceStock.add(15);
+        Stock destinationStock = new Stock(secondaryWarehouse, productId);
+
+        when(warehouseService.getActiveWarehouse(mainWarehouse.getId())).thenReturn(mainWarehouse);
+        when(warehouseService.getActiveWarehouse(secondaryWarehouse.getId())).thenReturn(secondaryWarehouse);
+        when(stocks.findForUpdate(mainWarehouse.getId(), productId)).thenReturn(Optional.of(sourceStock));
+        when(stocks.findForUpdate(secondaryWarehouse.getId(), productId)).thenReturn(Optional.of(destinationStock));
+
+        inventoryService.transfer(
+            new TransferRequest(mainWarehouse.getId(), secondaryWarehouse.getId(), productId, 7, "ReposiciÃ³n sucursal")
+        );
+
+        assertThat(sourceStock.getQuantity()).isEqualTo(8);
+        assertThat(destinationStock.getQuantity()).isEqualTo(7);
+
+        ArgumentCaptor<InventoryMovement> movementCaptor = ArgumentCaptor.forClass(InventoryMovement.class);
+        verify(movements, times(2)).save(movementCaptor.capture());
+
+        List<InventoryMovement> savedMovements = movementCaptor.getAllValues();
+        assertThat(savedMovements.get(0).getMovementType()).isEqualTo(MovementType.TRANSFER_OUT);
+        assertThat(savedMovements.get(1).getMovementType()).isEqualTo(MovementType.TRANSFER_IN);
+        assertThat(savedMovements.get(0).getTransferReference()).isNotNull();
+        assertThat(savedMovements.get(0).getTransferReference())
+            .isEqualTo(savedMovements.get(1).getTransferReference());
+    }
+
+    @Test
+    void transfer_throwsWhenSourceAndDestinationAreEqual() {
+        UUID sameId = mainWarehouse.getId();
+        TransferRequest request = new TransferRequest(sameId, sameId, productId, 5, "InvÃ¡lido");
+
+        assertThatThrownBy(() -> inventoryService.transfer(request))
+            .isInstanceOf(BusinessRuleException.class)
+            .hasMessage("Source and destination warehouses must be different.");
+
+        verifyNoInteractions(stocks, movements);
+    }
+
+    @Test
+    void getMovements_filtersByWarehouseAndProductWhenBothProvided() {
+        InventoryMovement movement = new InventoryMovement(
+            mainWarehouse, productId, MovementType.ENTRY, 10, "Ingreso", null
+        );
+        when(movements.findTop100ByWarehouseIdAndProductIdOrderByCreatedAtDesc(mainWarehouse.getId(), productId))
+            .thenReturn(List.of(movement));
+
+        List<MovementResponse> result = inventoryService.getMovements(mainWarehouse.getId(), productId);
+
+        assertThat(result).hasSize(1);
+        assertThat(result.getFirst().warehouseId()).isEqualTo(mainWarehouse.getId());
+        assertThat(result.getFirst().productId()).isEqualTo(productId);
+        verify(movements).findTop100ByWarehouseIdAndProductIdOrderByCreatedAtDesc(mainWarehouse.getId(), productId);
+        verify(movements, never()).findTop100ByWarehouseIdOrderByCreatedAtDesc(any());
+    }
+
+    @Test
+    void getStock_throwsResourceNotFoundWhenRecordDoesNotExist() {
+        when(warehouseService.getWarehouse(mainWarehouse.getId())).thenReturn(mainWarehouse);
+        when(stocks.findByWarehouseIdAndProductId(mainWarehouse.getId(), productId)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> inventoryService.getStock(mainWarehouse.getId(), productId))
+            .isInstanceOf(ResourceNotFoundException.class)
+            .hasMessage("Stock record not found.");
+    }
+}
+
+=== src\test\java\com\nexstock\inventory\service\WarehouseServiceTest.java ===
+package com.nexstock.inventory.service;
+
+import com.nexstock.inventory.dto.WarehouseRequest;
+import com.nexstock.inventory.dto.WarehouseResponse;
+import com.nexstock.inventory.entity.Stock;
+import com.nexstock.inventory.entity.Warehouse;
+import com.nexstock.inventory.exception.BusinessRuleException;
+import com.nexstock.inventory.repository.StockRepository;
+import com.nexstock.inventory.repository.WarehouseRepository;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class WarehouseServiceTest {
+
+    @Mock
+    private WarehouseRepository warehouses;
+
+    @Mock
+    private StockRepository stocks;
+
+    @InjectMocks
+    private WarehouseService warehouseService;
+
+    @Test
+    void create_savesNormalizedWarehouse() {
+        when(warehouses.existsByNameIgnoreCase("AlmacÃ©n Central")).thenReturn(false);
+        when(warehouses.save(any(Warehouse.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        WarehouseResponse response = warehouseService.create(new WarehouseRequest("  AlmacÃ©n Central  ", "Av. Principal 100"));
+
+        assertThat(response.name()).isEqualTo("AlmacÃ©n Central");
+        assertThat(response.active()).isTrue();
+    }
+
+    @Test
+    void create_throwsWhenWarehouseNameAlreadyExists() {
+        when(warehouses.existsByNameIgnoreCase("AlmacÃ©n Central")).thenReturn(true);
+
+        assertThatThrownBy(() -> warehouseService.create(new WarehouseRequest("AlmacÃ©n Central", "Dir")))
+            .isInstanceOf(BusinessRuleException.class)
+            .hasMessage("A warehouse with that name already exists.");
+
+        verify(warehouses, never()).save(any());
+    }
+
+    @Test
+    void findById_allowsReadingInactiveWarehouse() {
+        Warehouse warehouse = new Warehouse("AlmacÃ©n Antiguo", "Zona Industrial");
+        warehouse.deactivate();
+        when(warehouses.findById(warehouse.getId())).thenReturn(Optional.of(warehouse));
+
+        WarehouseResponse response = warehouseService.findById(warehouse.getId());
+
+        assertThat(response.id()).isEqualTo(warehouse.getId());
+        assertThat(response.active()).isFalse();
+    }
+
+    @Test
+    void deactivate_throwsWhenWarehouseStillHasStock() {
+        Warehouse warehouse = new Warehouse("AlmacÃ©n Principal", "Ica");
+        Stock stock = new Stock(warehouse, UUID.randomUUID());
+        stock.add(3);
+
+        when(warehouses.findById(warehouse.getId())).thenReturn(Optional.of(warehouse));
+        when(stocks.findByWarehouseId(warehouse.getId())).thenReturn(List.of(stock));
+
+        assertThatThrownBy(() -> warehouseService.deactivate(warehouse.getId()))
+            .isInstanceOf(BusinessRuleException.class)
+            .hasMessage("Move or remove all stock before deactivating this warehouse.");
+
+        assertThat(warehouse.isActive()).isTrue();
+        verify(warehouses, never()).save(any());
+    }
+}
+
+=== src\test\resources\application.yml ===
+spring:
+  datasource:
+    url: jdbc:h2:mem:nexstock_inventory_test;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+  jpa:
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+nexstock:
+  catalog:
+    validation-enabled: false
+

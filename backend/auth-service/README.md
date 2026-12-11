@@ -1,0 +1,1 @@
+# auth-service\n\nAutenticación, usuarios, roles y emisión/validación JWT. Pendiente de implementación.\n

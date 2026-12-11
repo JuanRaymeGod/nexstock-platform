@@ -1,0 +1,39 @@
+spring:
+  application:
+    name: inventory-service
+  datasource:
+    url: ${INVENTORY_DB_URL:jdbc:postgresql://localhost:5432/nexstock_inventory}
+    username: ${POSTGRES_USER:nexstock}
+    password: ${POSTGRES_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: true
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+server:
+  port: ${SERVER_PORT:8083}
+  error:
+    include-message: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+nexstock:
+  catalog:
+    # Keep disabled until the Catalog Service product-detail endpoint is confirmed.
+    validation-enabled: ${CATALOG_VALIDATION_ENABLED:false}
+    base-url: ${CATALOG_SERVICE_URL:http://localhost:8082}
+    product-path: ${CATALOG_PRODUCT_PATH:/api/v1/products/{productId}}

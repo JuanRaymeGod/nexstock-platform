@@ -1,0 +1,1 @@
+CREATE INDEX IF NOT EXISTS idx_warehouses_active ON warehouses (active);
